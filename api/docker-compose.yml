@@ -66,5 +66,35 @@ services:
     mem_limit: 256m
     cpus: 1.0
     pids_limit: 64
+  # NAS 보관 워커: archive 작업 → releases/<버전> 을 NAS(/mnt/nas-svc/maps/archive/<버전>) 로 복사·검증 → 보관 완료 보고 → 로컬 삭제
+  #   restore 작업 → NAS 보관본을 releases/<버전> 으로 되돌림. current/previous/terrain 은 건드리지 않음.
+  #   NAS 는 호스트의 CIFS 마운트(/mnt/nas-svc)를 bind. 마운트가 빠지면 워커가 cifs 여부를 확인해 쓰지 않고 작업을 다시 대기시킴.
+  #   NAS 파일 소유자가 root 라 root 로 실행 (cap_drop ALL, no-new-privileges, read_only rootfs 유지).
+  gildam-map-archiver:
+    build: ./map-worker
+    image: local/gildam-map-worker:${APP_REV:-latest}
+    container_name: gildam-map-archiver
+    command: ["node", "--max-old-space-size=48", "archive.mjs"]
+    restart: unless-stopped
+    user: "0:0"
+    env_file: map-worker.env  # GILDAM_WORKER_TOKEN (원문), mode 600, git 제외
+    environment:
+      GILDAM_API_URL: http://gildam-api:8080
+      WORKER_ID: ovh-map-archiver
+      POLL_SEC: "60"
+      MAPS_ROOT: /maps
+      NAS_MOUNT: /nas
+      NAS_DIR: /nas/maps/archive
+    volumes:
+      - /srv/gildam-maps:/maps
+      - /mnt/nas-svc:/nas
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [web]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
 networks:
   web: { external: true }

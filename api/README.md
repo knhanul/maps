@@ -64,6 +64,14 @@ cd /srv/gildam-api && sudo APP_REV=$(git rev-parse --short HEAD) docker compose 
 - 디스크 보관: current + previous 만. 게시하면 그 전의 previous 는 `pending_archive` 가 되고 디스크에 남음 + `archive` 작업이 큐에 들어감.
   `pending_archive` 가 하나라도 있으면 다음 게시는 409 로 거부. NAS 보관 후 `POST /v1/worker/releases/<v>/archived {archive_ref}` → `archived` → 관리자 `remove` 로 디스크 삭제.
   복원: 관리자 `POST /v1/admin/releases/<v>/restore` → `restore` 작업 (NAS 단계에서 구현).
+- NAS 보관 워커 `gildam-map-archiver` (2026-12-31, `map-worker/archive.mjs`, 생성 워커와 같은 이미지):
+  - 60초마다 `archive`·`restore` 작업을 가져감 (생성 워커는 `generate` 만 가져감).
+  - `archive`: 대상이 `pending_archive` 인지, current/previous 나 `current` 링크 대상이 아닌지 확인 → 로컬 `releases/<v>` 를 SHA256SUMS 로 확인 → NAS 가 CIFS 로 마운트되어 있는지와 여유 공간(파일 크기 + 1GB) 확인 → `/mnt/nas-svc/maps/archive/<v>/` 에 임시 폴더로 복사 → NAS 에서 다시 읽어 SHA256 확인 → 이름 변경 → `POST /v1/worker/releases/<v>/archived` → 상태가 `archived` 인지 다시 확인 → 로컬 `releases/<v>` 삭제.
+  - 이미 `archived` 인데 로컬이 남아 있으면 NAS 사본을 확인한 뒤 로컬만 지움.
+  - `restore`: NAS `<v>/` → `releases/<v>` 복사 후 로컬에서 SHA256 확인.
+  - NAS 미마운트·공간 부족·복사 실패는 작업을 `queued` 로 되돌려 5분 뒤 다시 시도(최대 48회). 그 밖의 오류(체크섬 불일치, 보호 대상 등)는 `failed` 로 두고 로컬을 지우지 않음. 워커가 작업 도중 멈추면 1시간 뒤 다시 대기열로 돌림.
+  - 마운트가 빠진 채 호스트의 빈 폴더에 쓰지 않도록, 컨테이너 안 `/nas` 의 파일시스템 종류가 `cifs` 가 아니면 아무것도 쓰지 않음.
+  - 보관이 끝나면 `pending_archive` 가 없어지므로 다음 게시가 막히지 않음. 로그: `docker logs gildam-map-archiver`.
 - 업로드: SSH 사용자 `gildam-upload` (rrsync `-wo -no-del`, 쓰기 전용, incoming 밖 접근 불가, 셸·포워딩·TTY 불가)
   ```bash
   rsync -rt --chmod=Dg+rwx,Fg+rw,Fo+r,Do+rx --partial-dir=.rsync-partial -e "ssh -i <key> -o IdentitiesOnly=yes" <ver> gildam-upload@YOUR_SERVER_IP:/

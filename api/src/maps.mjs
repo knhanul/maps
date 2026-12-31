@@ -491,9 +491,11 @@ export function createMaps({ db, tx, send, readBody, verifyJwt, AuthError, issue
         const j = db.prepare("SELECT * FROM map_jobs WHERE id=?").get(id);
         if (!j) throw err(404, "job not found");
         if (j.status !== "running") throw err(409, `job 상태 ${j.status}`);
-        const status = ["running", "done", "failed"].includes(b.status) ? b.status : "running";
+        // queued: 보관·복원 워커가 NAS 장애 등으로 실패한 작업을 다시 대기열에 넣음 (generate 는 기존대로)
+        const requeue = b.status === "queued" && ["archive", "restore"].includes(j.type);
+        const status = requeue ? "queued" : ["running", "done", "failed"].includes(b.status) ? b.status : "running";
         const now = Date.now();
-        db.prepare("UPDATE map_jobs SET status=?, progress=?, message=?, result=?, heartbeat_at=?, finished_at=?, updated_at=? WHERE id=?").run(
+        db.prepare("UPDATE map_jobs SET status=?, progress=?, message=?, result=?, heartbeat_at=?, finished_at=?, updated_at=?" + (requeue ? ", worker_id=NULL, claimed_at=NULL" : "") + " WHERE id=?").run(
           status, typeof b.progress === "number" ? b.progress : j.progress, typeof b.message === "string" ? b.message.slice(0, 2000) : j.message,
           b.result !== undefined ? JSON.stringify(b.result).slice(0, 20000) : j.result, now, status === "running" ? null : now, now, id);
         if (status !== "running") ev(actor, `job_${status}`, null, { id });
