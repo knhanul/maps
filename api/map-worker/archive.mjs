@@ -68,6 +68,15 @@ export async function verifyDir(dir) {
   return { files: [...sums.keys()], bytes: total };
 }
 
+// 로컬 사본 삭제. 권한이 없으면(예: 컨테이너 capability 제한) 다시 시도할 수 있는 오류로 처리
+async function removeLocal(local) {
+  try { await fsp.rm(local, { recursive: true, force: true }); }
+  catch (e) {
+    if (["EACCES", "EPERM", "EROFS"].includes(e.code)) throw new RetryableError("로컬 사본을 지우지 못함 (" + e.code + "): " + local);
+    throw e;
+  }
+}
+
 async function copyFileStable(src, dst) {
   await fsp.copyFile(src, dst);
   const fh = await fsp.open(dst, "r+").catch(() => null);
@@ -155,7 +164,7 @@ export function createArchiver(opts = {}) {
       if (!fs.existsSync(nasDir)) throw new RetryableError("보관 완료로 표시됐지만 NAS 사본이 없음: " + nasDir);
       await verifyDir(nasDir).catch((e) => { throw new RetryableError("NAS 사본 확인 실패: " + e.message); });
       const had = fs.existsSync(local);
-      if (had) await fsp.rm(local, { recursive: true, force: true });
+      if (had) await removeLocal(local);
       return { version: v, archive_ref: r.archive_ref || ref, removed_local: had, note: "이미 보관 완료 상태" };
     }
     if (r.status !== "pending_archive") throw new Error("보관 대기 상태가 아님 (" + r.status + "): " + v);
@@ -176,7 +185,7 @@ export function createArchiver(opts = {}) {
       if (!r2 || r2.status !== "archived") throw new Error("보관 완료 보고 후 상태가 archived 가 아님 (" + r2?.status + ") — 로컬 사본 유지");
       if (protectedVersions(rel2).has(v) || (await currentLinkTarget()) === v) throw new Error("삭제 직전 보호 대상이 됨 — 로컬 사본 유지: " + v);
       await verifyDir(nasDir);
-      await fsp.rm(local, { recursive: true, force: true });
+      await removeLocal(local);
       return { version: v, archive_ref: ref, bytes: cp.bytes, reused_nas_copy: cp.reused, removed_local: true };
     }
     // 로컬이 이미 없음: NAS 사본이 확인되면 보관 완료로만 표시

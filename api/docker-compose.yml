@@ -77,6 +77,7 @@ services:
     command: ["node", "--max-old-space-size=48", "archive.mjs"]
     restart: unless-stopped
     user: "0:0"
+    group_add: ["982"]        # gildam-maps: releases 폴더 삭제 권한 (cap_drop ALL 이라 root 라도 소유자 권한을 건너뛰지 못함)
     env_file: map-worker.env  # GILDAM_WORKER_TOKEN (원문), mode 600, git 제외
     environment:
       GILDAM_API_URL: http://gildam-api:8080
