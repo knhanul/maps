@@ -255,7 +255,8 @@ if (isMain) {
   const POLL = Number(process.env.POLL_SEC ?? 60), RETRY = Number(process.env.RETRY_SEC ?? 300);
   const a = createArchiver();
   if (!POLL) { await a.once(); process.exit(0); }
-  await a.recoverStale().catch((e) => console.error("recover", e.message));
+  // 방금 시작한 워커는 이전에 가져간 작업을 처리 중일 수 없으므로, 자기 소유의 running 보관 작업을 바로 다시 대기열에 넣음
+  await a.recoverStale(0).catch((e) => console.error("recover", e.message));
   for (;;) {
     let wait = POLL;
     try {
