@@ -3,6 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { autoConfig, checkPublishGates } from "./auto-publish.mjs";
 
 const E = process.env;
 const M = {
@@ -100,6 +101,7 @@ export function createMaps({ db, tx, send, readBody, verifyJwt, AuthError, issue
     files: r.files ? JSON.parse(r.files) : null, info: r.info ? JSON.parse(r.info) : null,
     created_at: iso(r.created_at), verified_at: iso(r.verified_at), published_at: iso(r.published_at),
     archive_ref: r.archive_ref, archived_at: iso(r.archived_at),
+    auto: r.auto_publish ? JSON.parse(r.auto_publish) : null,
     location: r.status === "incoming" || r.status === "verifying" || r.status === "failed" || (r.status === "verified" && fs.existsSync(P.incoming(r.version))) ? "incoming" : r.status === "archived" && !fs.existsSync(P.release(r.version)) ? "nas" : "releases",
   });
 
@@ -166,12 +168,93 @@ export function createMaps({ db, tx, send, readBody, verifyJwt, AuthError, issue
         try { const rj = JSON.parse(await fsp.readFile(path.join(dir, "release.json"), "utf8")); if (rj && typeof rj === "object") info.release = rj; } catch {}
         setRel(v, { status: "verified", files: JSON.stringify(files), info: JSON.stringify(info), size_bytes: total, verified_at: Date.now(), error: null });
         ev(actor, "verify_ok", v, { size: total });
+        if (isSchedulerRelease(v)) setTimeout(() => { autoPublish(v, "auto:verify").catch((e) => console.error("auto publish error", e?.message)); }, 0);
       } catch (e) {
         setRel(v, { status: "failed", error: String(e.message).slice(0, 500) });
         ev(actor, "verify_failed", v, { error: e.message });
       } finally { verifying.delete(v); }
     })();
     return relOut(getRel(v));
+  }
+
+
+  // ---- 자동 게시·자동 삭제 ----
+  try { db.exec("ALTER TABLE map_releases ADD COLUMN auto_publish TEXT"); } catch {}
+  const AUTO = autoConfig();
+  const setAuto = (v, obj) => db.prepare("UPDATE map_releases SET auto_publish=? WHERE version=?").run(JSON.stringify({ ...obj, at: new Date().toISOString() }), v);
+  function isSchedulerRelease(v) {
+    for (const j of db.prepare("SELECT result FROM map_jobs WHERE type='generate' AND created_by='scheduler' AND status='done'").all()) {
+      try { if (JSON.parse(j.result || "{}").version === v) return true; } catch {}
+    }
+    return false;
+  }
+  const autoBusy = new Set();
+  async function autoPublish(v, actor) {
+    if (!AUTO.publish) return { version: v, action: "disabled" };
+    if (autoBusy.has(v)) return { version: v, action: "busy" };
+    autoBusy.add(v);
+    try {
+      scan();
+      const r = getRel(v);
+      if (!r || r.status !== "verified" || !fs.existsSync(P.incoming(v))) return { version: v, action: "skip", reason: "검증 완료(incoming) 상태가 아님" };
+      const cur = db.prepare("SELECT * FROM map_releases WHERE status='current'").get();
+      const curFile = cur ? path.join(P.release(cur.version), "gildam.pmtiles") : null;
+      let curSize = 0;
+      try { if (curFile) curSize = fs.statSync(curFile).size; } catch {}
+      const pending = db.prepare("SELECT version FROM map_releases WHERE status='pending_archive'").all().map((x) => x.version);
+      const gates = await checkPublishGates({ dir: P.incoming(v), currentFile: curFile, currentSize: curSize, hashFile, pmtilesHeader, pendingArchive: pending });
+      if (!gates.ok) {
+        setAuto(v, { result: "held", reasons: gates.reasons, checks: gates.checks });
+        ev(actor, "auto_publish_held", v, { reasons: gates.reasons });
+        return { version: v, action: "held", reasons: gates.reasons, checks: gates.checks };
+      }
+      publish(v, actor);
+      setAuto(v, { result: "published", checks: gates.checks });
+      ev(actor, "auto_publish", v, { checks: gates.checks.map((c) => c.name + ": " + c.detail) });
+      const deleted = AUTO.delete ? autoDeleteOlder(v, actor) : [];
+      return { version: v, action: "published", checks: gates.checks, deleted };
+    } catch (e) {
+      setAuto(v, { result: "error", reasons: [String(e.message)] });
+      ev(actor, "auto_publish_error", v, { error: String(e.message) });
+      return { version: v, action: "error", reason: String(e.message) };
+    } finally { autoBusy.delete(v); }
+  }
+  // 게시되지 않은 채 남은 incoming 지도 중 새로 게시한 것보다 오래된 것만 기존 삭제 로직으로 지움
+  function autoDeleteOlder(publishedVersion, actor) {
+    const base = getRel(publishedVersion);
+    const out = [];
+    const rows = db.prepare("SELECT * FROM map_releases WHERE status = 'verified' AND published_at IS NULL AND created_at < ? ORDER BY created_at").all(base.created_at);
+    for (const r of rows) {
+      if (["current", "previous"].includes(r.status)) continue;
+      if (!fs.existsSync(P.incoming(r.version)) || fs.existsSync(P.release(r.version))) continue;
+      try { removeFromDisk(r.version, actor); out.push(r.version); ev(actor, "auto_delete", r.version, { newer: publishedVersion }); }
+      catch (e) { ev(actor, "auto_delete_failed", r.version, { error: String(e.message) }); }
+    }
+    return out;
+  }
+  // 밀린 것 처리: 자동 생성된 검증 완료 incoming 중 가장 최신 것을 게시 (게시되면 더 오래된 것은 자동 삭제)
+  async function autoCatchUp(actor) {
+    scan();
+    const cands = db.prepare("SELECT * FROM map_releases WHERE status='verified' AND published_at IS NULL ORDER BY created_at DESC").all()
+      .filter((r) => fs.existsSync(P.incoming(r.version)) && isSchedulerRelease(r.version));
+    if (!cands.length) return { action: "none", reason: "게시할 자동 생성 지도가 없음" };
+    const res = await autoPublish(cands[0].version, actor);
+    return { ...res, candidates: cands.map((c) => c.version) };
+  }
+
+  // archived 상태이고 NAS 보관 기록(archive_ref)이 있으며 current/previous 가 아닌 릴리스의 로컬 사본만 지움
+  function cleanupArchivedLocal(actor) {
+    const out = [];
+    for (const r of db.prepare("SELECT * FROM map_releases WHERE status='archived'").all()) {
+      if (!r.archive_ref || !r.archived_at) continue;
+      if (currentVersion() === r.version) continue;
+      const d = P.release(r.version);
+      if (!fs.existsSync(d)) continue;
+      fs.rmSync(d, { recursive: true, force: true });
+      ev(actor, "cleanup_archived_local", r.version, { archive_ref: r.archive_ref });
+      out.push(r.version);
+    }
+    return { removed: out };
   }
 
   function swapCurrent(v) {
@@ -439,7 +522,7 @@ export function createMaps({ db, tx, send, readBody, verifyJwt, AuthError, issue
   async function route(req, res, p, m, u, actor, isAdmin) {
     try {
       let mm;
-      if (p === "/releases" && m === "GET") return send(res, 200, { current: currentVersion(), items: listReleases(), keep_on_disk: M.keepOnDisk });
+      if (p === "/releases" && m === "GET") return send(res, 200, { current: currentVersion(), items: listReleases(), keep_on_disk: M.keepOnDisk, auto: AUTO });
       if ((mm = /^\/releases\/([^/]+)\/(verify|publish|archived|remove)$/.exec(p)) && m === "POST") {
         const v = decodeURIComponent(mm[1]);
         if (!VER_RE.test(v)) throw err(400, "version 형식");
@@ -470,6 +553,10 @@ export function createMaps({ db, tx, send, readBody, verifyJwt, AuthError, issue
         return send(res, 200, jobOut(db.prepare("SELECT * FROM map_jobs WHERE id=?").get(Number(mm[1]))));
       }
       if (p === "/events" && m === "GET") return send(res, 200, { items: db.prepare("SELECT * FROM map_events ORDER BY id DESC LIMIT 100").all().map((e) => ({ ...e, at: iso(e.at), detail: e.detail ? JSON.parse(e.detail) : null })) });
+      // 워커 전용: 밀린 자동 생성 지도 자동 게시·삭제 (운영자가 서버에서 호출)
+      if (!isAdmin && p === "/auto/catch-up" && m === "POST") return send(res, 200, await autoCatchUp(actor));
+      // 워커 전용: NAS 보관이 끝났는데 로컬에 남은 archived 사본 정리
+      if (!isAdmin && p === "/auto/cleanup-archived" && m === "POST") return send(res, 200, cleanupArchivedLocal(actor));
       // 워커 전용: 작업 가져가기·상태 보고
       if (!isAdmin && p === "/jobs/claim" && m === "POST") {
         const b = (await readBody(req)) || {};

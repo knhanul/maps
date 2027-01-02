@@ -18,6 +18,8 @@ services:
       DB_PATH: /data/gildam.sqlite
       MAPS_ROOT: /srv/gildam-maps
       MAPS_PUBLIC_URL: https://maps.nuni.co.kr
+      MAPS_AUTO_PUBLISH: "1"   # 0 이면 자동 게시·자동 삭제 끔
+      MAPS_AUTO_DELETE: "1"    # 0 이면 자동 삭제만 끔
       ADMIN_CLIENT_ID: gildam-admin-web
     group_add: ["982"]        # gildam-maps
     volumes:

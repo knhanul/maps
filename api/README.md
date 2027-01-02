@@ -72,6 +72,15 @@ cd /srv/gildam-api && sudo APP_REV=$(git rev-parse --short HEAD) docker compose 
   - NAS 미마운트·공간 부족·복사 실패는 작업을 `queued` 로 되돌려 5분 뒤 다시 시도(최대 48회). 그 밖의 오류(체크섬 불일치, 보호 대상 등)는 `failed` 로 두고 로컬을 지우지 않음. 워커가 작업 도중 멈추면 1시간 뒤 다시 대기열로 돌림.
   - 마운트가 빠진 채 호스트의 빈 폴더에 쓰지 않도록, 컨테이너 안 `/nas` 의 파일시스템 종류가 `cifs` 가 아니면 아무것도 쓰지 않음.
   - 보관이 끝나면 `pending_archive` 가 없어지므로 다음 게시가 막히지 않음. 로그: `docker logs gildam-map-archiver`.
+- 자동 게시·자동 삭제 (2027-01-02):
+  - 매주 자동 생성(scheduler)한 지도가 검증을 통과하면 gildam-api 가 안전 검사를 거쳐 기존 게시 로직으로 자동 게시함. 관리자가 직접 올리거나 만든 지도는 자동 게시하지 않음.
+  - 안전 검사: SHA256SUMS 체크섬 일치, PMTiles 헤더(mvt, 범위가 대한민국 [124.6,33.1,131.87,38.6] 을 덮음, 최대 줌이 현재 지도와 같음, 타일 수 > 0), 크기가 현재 지도의 ±15% 안, 표본 타일 5곳(서울 z10·z14, 부산 z12, 제주 z12, 독도 z10)에 데이터 있음, NAS 보관 대기 없음.
+  - 하나라도 실패하면 게시하지 않고 검증 완료로 두며, 관리 화면 해당 버전 줄에 "자동 게시 보류" 와 이유를 표시하고 이벤트 auto_publish_held 를 남김.
+  - 자동 게시 뒤, 게시되지 않은 채 남은 검증 완료 incoming 지도 중 새 지도보다 오래된 것을 기존 삭제 로직으로 지움. current/previous, terrain, routing 은 건드리지 않음.
+  - 설정: MAPS_AUTO_PUBLISH=0 이면 자동 게시·자동 삭제 모두 끔, MAPS_AUTO_DELETE=0 이면 자동 삭제만 끔 (기본 둘 다 켜짐). 관리 화면 맨 위에 켜짐/꺼짐 표시. 수동 게시·되돌리기·삭제는 그대로 동작.
+  - 밀린 지도 처리: 서버에서 워커 토큰으로 POST /v1/worker/auto/catch-up → 자동 생성된 검증 완료 incoming 중 가장 최신 것을 같은 검사 후 게시.
+    예) docker exec gildam-map-worker node -e 'fetch("http://gildam-api:8080/v1/worker/auto/catch-up",{method:"POST",headers:{authorization:"Bearer "+process.env.GILDAM_WORKER_TOKEN}}).then(r=>r.text()).then(console.log)'
+  - NAS 보관이 끝났는데 로컬에 남은 archived 사본 정리: POST /v1/worker/auto/cleanup-archived (archive_ref 가 있는 archived 만).
 - 업로드: SSH 사용자 `gildam-upload` (rrsync `-wo -no-del`, 쓰기 전용, incoming 밖 접근 불가, 셸·포워딩·TTY 불가)
   ```bash
   rsync -rt --chmod=Dg+rwx,Fg+rw,Fo+r,Do+rx --partial-dir=.rsync-partial -e "ssh -i <key> -o IdentitiesOnly=yes" <ver> gildam-upload@YOUR_SERVER_IP:/

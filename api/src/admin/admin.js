@@ -31,10 +31,11 @@ async function render() {
     return `<tr><td><b>${esc(r.version)}</b><br><small>${esc(r.created_at?.slice(0, 16).replace("T", " "))}</small></td>
       <td class="st st-${r.status}">${esc(STATUS[r.status] || r.status)}${r.error ? `<div class="err">${esc(r.error)}</div>` : ""}</td>
       <td>${mb(r.size_bytes)}${h ? `<br><small>z${h.min_zoom}–${h.max_zoom} · ${esc(h.tile_type)}</small>` : ""}</td>
-      <td><small>${esc(r.published_at?.slice(0, 16).replace("T", " ") || "")}</small></td><td>${btns.join(" ")}</td></tr>`;
+      <td><small>${esc(r.published_at?.slice(0, 16).replace("T", " ") || "")}</small>${r.auto ? `<div class="${r.auto.result === "published" ? "" : "err"}"><small>${r.auto.result === "published" ? "자동 게시됨" : "자동 게시 보류"}: ${esc((r.auto.reasons || []).join(" / ") || (r.auto.at || "").slice(0, 16).replace("T", " "))}</small></div>` : ""}</td><td>${btns.join(" ")}</td></tr>`;
   }).join("");
   const jrows = jobs.items.map((j) => `<tr><td>#${j.id}</td><td>${esc(j.type)}</td><td>${esc(j.status)}${j.progress != null ? ` ${Math.round(j.progress * 100)}%` : ""}</td><td><pre class="log">${esc(j.message || "")}</pre>${j.result?.version ? `<small>→ ${esc(j.result.version)}</small>` : ""}</td><td><small>${esc(j.created_at.slice(0, 16).replace("T", " "))}</small></td></tr>`).join("");
   app.replaceChildren($(`${msg ? `<div class="msg">${esc(msg)}</div>` : ""}
+    <p class="auto-status"><small>자동 게시: <b>${rel.auto?.publish ? "켜짐" : "꺼짐"}</b> · 자동 삭제: <b>${rel.auto?.delete ? "켜짐" : "꺼짐"}</b> (매주 자동 생성된 지도가 검증과 안전 검사를 통과하면 자동 게시하고, 게시되지 않은 더 오래된 생성본은 지워요. 끄기: MAPS_AUTO_PUBLISH=0 / MAPS_AUTO_DELETE=0)</small></p>
     <h2>버전 <small>(게시 중: ${esc(rel.current || "없음")})</small> <button id="rb" class="sec" ${hasPrev ? "" : "disabled"}>직전 버전으로 되돌리기</button> <button id="rf" class="sec">새로고침</button></h2>
     <table><tr><th>버전</th><th>상태</th><th>크기·줌</th><th>게시</th><th></th></tr>${rows || `<tr><td colspan=5>업로드된 버전이 없어요</td></tr>`}</table>
     <h2>새 지도 만들기</h2>
